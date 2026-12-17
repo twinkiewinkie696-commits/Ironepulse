@@ -1574,12 +1574,17 @@
   const GDRIVE_CFG_KEY = 'ironpulse_gdrive_cfg_v1';
   const GDRIVE_FILENAME = 'ironpulse-backup.json';
   const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
+  const DEFAULT_GDRIVE_CLIENT_ID = '174949435537-91s50ahtq55vcg8qf00ufcgii763b2md.apps.googleusercontent.com';
 
   let gdriveConfig = (() => {
     try {
-      return JSON.parse(localStorage.getItem(GDRIVE_CFG_KEY) || '{}');
+      const parsed = JSON.parse(localStorage.getItem(GDRIVE_CFG_KEY) || '{}');
+      return {
+        ...parsed,
+        clientId: (parsed && parsed.clientId && String(parsed.clientId).trim()) || DEFAULT_GDRIVE_CLIENT_ID
+      };
     } catch (e) {
-      return {};
+      return { clientId: DEFAULT_GDRIVE_CLIENT_ID };
     }
   })();
 
