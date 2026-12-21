@@ -231,6 +231,15 @@
     border-color: var(--accent);
   }
 
+  input, select, .exercise-card {
+    scroll-margin-top: 86px;
+    scroll-margin-bottom: 260px;
+  }
+
+  body.keyboard-open {
+    padding-bottom: calc(var(--keyboard-offset, 0px) + 120px);
+  }
+
   /* MAIN TABLET-OPTIMIZED SHELL (2/3 LEFT WORKSPACE, 1/3 RIGHT SIDEBAR) */
   .app-shell {
     max-width: 1440px;
@@ -518,11 +527,31 @@
 
   .cal-legend {
     display: flex;
-    align-items: center;
-    justify-content: space-between;
+    flex-direction: column;
+    gap: 5px;
     margin-top: 8px;
-    font-size: 0.75rem;
+    font-size: 0.73rem;
     color: var(--text-muted);
+  }
+
+  .cal-legend-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+  }
+
+  .cal-legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+  }
+
+  .cal-legend-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex-shrink: 0;
   }
 
   /* TEMPLATE PICKER DRAWER */
@@ -2036,10 +2065,53 @@
   // =========================
   // CALENDAR LOGIC
   // =========================
+  const TEMPLATE_PALETTE = [
+    '#10b981', // szmaragdowy
+    '#3b82f6', // niebieski
+    '#f59e0b', // bursztynowy
+    '#a855f7', // fioletowy
+    '#ec4899', // różowy
+    '#06b6d4', // cyjan
+    '#f97316', // pomarańczowy
+    '#84cc16'  // limonkowy
+  ];
+
+  function hashStringColor(str) {
+    let h = 0;
+    const s = String(str || '');
+    for (let i = 0; i < s.length; i++) {
+      h = (h * 31 + s.charCodeAt(i)) >>> 0;
+    }
+    return TEMPLATE_PALETTE[h % TEMPLATE_PALETTE.length];
+  }
+
+  function getTemplateColorMap() {
+    const map = new Map();
+    (appState.templates || []).forEach((tpl, idx) => {
+      const key = String(tpl.name || '').trim().toLowerCase();
+      if (!key) return;
+      const color = idx < TEMPLATE_PALETTE.length
+        ? TEMPLATE_PALETTE[idx]
+        : hashStringColor(key);
+      map.set(key, { name: tpl.name.trim(), color });
+    });
+    return map;
+  }
+
+  function getWorkoutColor(workout, tplColorMap) {
+    if (!workout) return '#10b981';
+    const titleKey = String(workout.title || '').trim().toLowerCase();
+    if (titleKey && tplColorMap.has(titleKey)) {
+      return tplColorMap.get(titleKey).color;
+    }
+    return titleKey ? hashStringColor(titleKey) : '#94a3b8';
+  }
+
   function renderCalendar() {
     const monthTitleEl = document.getElementById('calMonthTitle');
     const gridEl = document.getElementById('calGrid');
     const countEl = document.getElementById('calMonthCount');
+    const legendEl = document.querySelector('.cal-legend');
 
     const firstDay = new Date(calYear, calMonth, 1);
     const monthName = firstDay.toLocaleDateString('pl-PL', { month: 'long', year: 'numeric' });
@@ -2048,6 +2120,8 @@
     const startWeekday = (firstDay.getDay() + 6) % 7; // Pn = 0 ... Nd = 6
     const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
     const todayIso = toIsoDate(new Date());
+    const tplColorMap = getTemplateColorMap();
+    const usedCustomTitles = new Map();
 
     let html = '';
     for (let i = 0; i < startWeekday; i++) {
@@ -2057,22 +2131,59 @@
     let monthWorkoutsCount = 0;
     for (let day = 1; day <= daysInMonth; day++) {
       const iso = `${calYear}-${String(calMonth + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-      const hasWorkout = Boolean(appState.workouts[iso]);
-      if (hasWorkout) monthWorkoutsCount++;
+      const workout = appState.workouts[iso];
+      const hasWorkout = Boolean(workout);
+      if (hasWorkout) {
+        monthWorkoutsCount++;
+        const rawTitle = String(workout.title || '').trim();
+        const key = rawTitle.toLowerCase();
+        if (key && !tplColorMap.has(key) && !usedCustomTitles.has(key)) {
+          usedCustomTitles.set(key, { name: rawTitle || 'Trening', color: getWorkoutColor(workout, tplColorMap) });
+        }
+      }
       const isToday = iso === todayIso;
       const isSelected = iso === selectedDate;
+      const dotColor = hasWorkout ? getWorkoutColor(workout, tplColorMap) : '';
+      const dotStyle = isSelected
+        ? 'background:#042f2e;'
+        : `background:${dotColor};box-shadow:0 0 5px ${dotColor};`;
+
       html += `
         <button type="button"
           class="cal-day ${isToday ? 'today' : ''} ${isSelected ? 'selected' : ''}"
-          data-cal-date="${iso}">
+          data-cal-date="${iso}"
+          title="${hasWorkout ? escapeHtml(`${day}: ${workout.title}`) : String(day)}">
           <span>${day}</span>
-          ${hasWorkout ? '<span class="cal-dot"></span>' : ''}
+          ${hasWorkout ? `<span class="cal-dot" style="${dotStyle}"></span>` : ''}
         </button>
       `;
     }
 
     gridEl.innerHTML = html;
-    countEl.textContent = `${monthWorkoutsCount} ${monthWorkoutsCount === 1 ? 'trening' : 'treningów'}`;
+
+    if (legendEl) {
+      const legendEntries = [
+        ...Array.from(tplColorMap.values()),
+        ...Array.from(usedCustomTitles.values())
+      ];
+      const legendChips = legendEntries.length > 0
+        ? legendEntries.map(item => `
+            <span class="cal-legend-item">
+              <span class="cal-legend-dot" style="background:${item.color};"></span>
+              <span>${escapeHtml(item.name)}</span>
+            </span>
+          `).join('')
+        : `<span class="cal-legend-item"><span class="cal-legend-dot" style="background:var(--accent);"></span><span>Zapisany trening</span></span>`;
+
+      legendEl.innerHTML = `
+        <div class="cal-legend-items">${legendChips}</div>
+        <div style="display:flex; justify-content:flex-end;">
+          <span id="calMonthCount">${monthWorkoutsCount} ${monthWorkoutsCount === 1 ? 'trening' : 'treningów'}</span>
+        </div>
+      `;
+    } else if (countEl) {
+      countEl.textContent = `${monthWorkoutsCount} ${monthWorkoutsCount === 1 ? 'trening' : 'treningów'}`;
+    }
   }
 
   // =========================
@@ -2493,7 +2604,9 @@
       editorBox.classList.add('hidden');
     }
 
+    const tplColorMap = getTemplateColorMap();
     grid.innerHTML = appState.templates.map(tpl => {
+      const tplColor = getWorkoutColor({ title: tpl.name }, tplColorMap);
       const items = tpl.exercises.map(ex => {
         const seriesInfo = getExerciseSeriesPoints(ex.name);
         const color = ex.type === 'isometric' ? '#3b82f6' : '#10b981';
@@ -2515,8 +2628,8 @@
         <div class="tpl-card">
           <div>
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:10px;">
-              <h3 style="font-size:1.05rem;">${escapeHtml(tpl.name)}</h3>
-              <span style="font-size:0.75rem; color:var(--accent);">${tpl.exercises.length} ćw.</span>
+              <h3 style="font-size:1.05rem; display:inline-flex; align-items:center; gap:7px;"><span class="cal-legend-dot" style="width:9px;height:9px;background:${tplColor};"></span>${escapeHtml(tpl.name)}</h3>
+              <span style="font-size:0.75rem; color:var(--text-muted);">${tpl.exercises.length} ćw.</span>
             </div>
             <div>${items}</div>
           </div>
@@ -3128,15 +3241,99 @@
     }
   });
 
-  // AUTO-SELECT ON FOCUS FOR SET INPUTS (so typing immediately replaces old value)
+  // AUTO-SELECT ON FOCUS + PRZESUWANIE WIDOKU NAD KLAWIATURĘ TABLETU
+  let lastFocusedInput = null;
+  let keyboardScrollTimers = [];
+
+  function getKeyboardHeight() {
+    const vv = window.visualViewport;
+    if (!vv) return 0;
+    const raw = window.innerHeight - vv.height - (vv.offsetTop || 0);
+    return raw > 110 ? Math.round(raw) : 0;
+  }
+
+  function scrollElementAboveKeyboard(el) {
+    if (!el || !el.isConnected) return;
+    const vv = window.visualViewport;
+    const visibleTop = (vv ? vv.offsetTop : 0) + 74;
+    const visibleBottom = vv ? (vv.offsetTop + vv.height - 24) : (window.innerHeight - 24);
+    const targetCard = el.closest('.exercise-card') || el;
+    const rect = targetCard.getBoundingClientRect();
+    const inputRect = el.getBoundingClientRect();
+
+    let deltaY = 0;
+    if (inputRect.bottom > visibleBottom) {
+      deltaY = inputRect.bottom - visibleBottom + 28;
+    } else if (rect.top < visibleTop && inputRect.bottom > visibleBottom - 40) {
+      deltaY = rect.top - visibleTop;
+    }
+
+    if (Math.abs(deltaY) > 4) {
+      window.scrollBy({ top: deltaY, behavior: 'smooth' });
+    }
+  }
+
+  function updateKeyboardViewportOffset() {
+    const kbHeight = getKeyboardHeight();
+    if (kbHeight > 0) {
+      document.documentElement.style.setProperty('--keyboard-offset', `${kbHeight}px`);
+      document.body.classList.add('keyboard-open');
+      if (lastFocusedInput) {
+        scrollElementAboveKeyboard(lastFocusedInput);
+      }
+    } else {
+      document.documentElement.style.setProperty('--keyboard-offset', '0px');
+      document.body.classList.remove('keyboard-open');
+    }
+  }
+
+  function scheduleKeyboardReflow(el) {
+    keyboardScrollTimers.forEach(t => clearTimeout(t));
+    keyboardScrollTimers = [
+      setTimeout(() => scrollElementAboveKeyboard(el), 80),
+      setTimeout(() => scrollElementAboveKeyboard(el), 260),
+      setTimeout(() => scrollElementAboveKeyboard(el), 520)
+    ];
+  }
+
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener('resize', updateKeyboardViewportOffset);
+    window.visualViewport.addEventListener('scroll', () => {
+      const kbHeight = getKeyboardHeight();
+      if (kbHeight > 0) {
+        document.documentElement.style.setProperty('--keyboard-offset', `${kbHeight}px`);
+        document.body.classList.add('keyboard-open');
+      }
+    });
+  }
+
   document.getElementById('view-workout').addEventListener('focusin', (e) => {
-    if (e.target && e.target.classList && e.target.classList.contains('set-input')) {
-      const el = e.target;
+    const target = e.target;
+    if (!target || !target.matches || !target.matches('input, select')) return;
+    lastFocusedInput = target;
+
+    if (target.classList && target.classList.contains('set-input')) {
       requestAnimationFrame(() => {
         try {
-          el.select();
+          target.select();
         } catch (err) {}
       });
+    }
+
+    updateKeyboardViewportOffset();
+    scheduleKeyboardReflow(target);
+  });
+
+  document.addEventListener('focusout', (e) => {
+    if (e.target === lastFocusedInput) {
+      setTimeout(() => {
+        if (document.activeElement !== lastFocusedInput) {
+          if (!document.activeElement || !document.activeElement.matches('input, select')) {
+            lastFocusedInput = null;
+          }
+          updateKeyboardViewportOffset();
+        }
+      }, 140);
     }
   });
 
