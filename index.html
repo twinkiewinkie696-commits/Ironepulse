@@ -1341,6 +1341,11 @@
       </div>
     </div>
 
+    <div id="gdriveSnapshotBox" style="background:var(--bg-input); border:1px solid var(--border); border-radius:var(--radius-sm); padding:10px 12px; margin:10px 0; display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap;">
+      <div id="gdriveSnapshotInfo" style="font-size:0.78rem; color:var(--text-muted);">Brak zapisanej kopii bezpieczeństwa sprzed pobrania.</div>
+      <button type="button" class="btn btn-amber btn-xs hidden" id="btnRestorePrePull">Przywróć kopię przed pobraniem</button>
+    </div>
+
     <div style="margin-top:12px;">
       <label for="gdriveClientIdInput" style="display:block; font-size:0.8rem; font-weight:700; color:var(--text-main); margin-bottom:5px;">
         Google OAuth Client ID (aplikacja internetowa):
@@ -1502,6 +1507,7 @@
 
   function sanitizeState(raw) {
     const safe = {
+      updatedAt: new Date(0).toISOString(),
       timerPresets: DEFAULT_TIMER_PRESETS.map(p => ({ ...p })),
       autoStartTimer: true,
       templates: DEFAULT_TEMPLATES.map(t => ({
@@ -1578,6 +1584,10 @@
       safe.workouts = cleanWorkouts;
     }
 
+    if (typeof raw.updatedAt === 'string' && !Number.isNaN(Date.parse(raw.updatedAt))) {
+      safe.updatedAt = new Date(raw.updatedAt).toISOString();
+    }
+
     return safe;
   }
 
@@ -1598,9 +1608,10 @@
   let appState = loadState();
 
   // =========================
-  // GOOGLE DRIVE SYNC ENGINE
+  // GOOGLE DRIVE SYNC ENGINE (v11 - SAFE)
   // =========================
   const GDRIVE_CFG_KEY = 'ironpulse_gdrive_cfg_v1';
+  const GDRIVE_PRE_PULL_KEY = 'ironpulse_pre_pull_backup_v1';
   const GDRIVE_FILENAME = 'ironpulse-backup.json';
   const GDRIVE_SCOPE = 'https://www.googleapis.com/auth/drive.file';
   const DEFAULT_GDRIVE_CLIENT_ID = '174949435537-91s50ahtq55vcg8qf00ufcgii763b2md.apps.googleusercontent.com';
@@ -1623,15 +1634,73 @@
   let gdriveTokenClient = null;
   let gdriveSyncDebounce = null;
   let gdriveLastSyncStr = gdriveConfig.lastSync || '';
+  let gdriveLastRemoteModified = gdriveConfig.remoteModified || '';
 
   function saveGdriveConfig() {
     try {
       localStorage.setItem(GDRIVE_CFG_KEY, JSON.stringify({
         clientId: gdriveConfig.clientId || '',
         fileId: gdriveFileId || '',
-        lastSync: gdriveLastSyncStr || ''
+        lastSync: gdriveLastSyncStr || '',
+        remoteModified: gdriveLastRemoteModified || ''
       }));
     } catch (e) {}
+  }
+
+  function countWorkoutsInState(stateObj) {
+    if (!stateObj || !stateObj.workouts) return 0;
+    return Object.keys(stateObj.workouts).length;
+  }
+
+  function getStateTimestampMs(stateObj) {
+    const t = stateObj && stateObj.updatedAt ? Date.parse(stateObj.updatedAt) : NaN;
+    return Number.isNaN(t) ? 0 : t;
+  }
+
+  function savePrePullSnapshot(reasonLabel = 'przed pobraniem z Dysku') {
+    try {
+      const snapshot = {
+        savedAt: new Date().toISOString(),
+        reason: reasonLabel,
+        state: sanitizeState(appState)
+      };
+      localStorage.setItem(GDRIVE_PRE_PULL_KEY, JSON.stringify(snapshot));
+      return snapshot;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function loadPrePullSnapshot() {
+    try {
+      const raw = localStorage.getItem(GDRIVE_PRE_PULL_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.state) return null;
+      return {
+        savedAt: parsed.savedAt || '',
+        reason: parsed.reason || '',
+        state: sanitizeState(parsed.state)
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function restorePrePullSnapshot() {
+    const snap = loadPrePullSnapshot();
+    if (!snap) {
+      showToast('Brak zapisanej kopii zapasowej do przywrócenia');
+      return;
+    }
+    appState = sanitizeState(snap.state);
+    appState.updatedAt = new Date().toISOString();
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
+    } catch (e) {}
+    workoutDraft = null;
+    renderAll();
+    showToast('Przywrócono lokalną kopię sprzed pobrania z Dysku!');
   }
 
   function updateGdriveUi(state = 'idle', customText = '') {
@@ -1640,6 +1709,8 @@
     const syncNowBtn = document.getElementById('btnGdriveSyncNow');
     const connBox = document.getElementById('gdriveConnectedBox');
     const lastSyncEl = document.getElementById('gdriveLastSyncInfo');
+    const restoreBtn = document.getElementById('btnRestorePrePull');
+    const snapInfoEl = document.getElementById('gdriveSnapshotInfo');
 
     if (!pill || !txt) return;
     pill.classList.remove('connected', 'syncing', 'error');
@@ -1662,53 +1733,97 @@
     if (syncNowBtn) syncNowBtn.classList.toggle('hidden', !isConnected);
     if (connBox) connBox.classList.toggle('hidden', !isConnected);
     if (lastSyncEl) {
-      lastSyncEl.textContent = gdriveLastSyncStr
-        ? `Ostatnia synchronizacja: ${gdriveLastSyncStr}`
-        : 'Ostatnia synchronizacja: brak';
+      const localDate = new Date(getStateTimestampMs(appState)).toLocaleString('pl-PL');
+      lastSyncEl.textContent =
+        `Ostatnia synchronizacja: ${gdriveLastSyncStr || 'brak'} · Lokalne dane: ${countWorkoutsInState(appState)} dni (aktualizacja: ${localDate})`;
+    }
+
+    const snap = loadPrePullSnapshot();
+    if (restoreBtn) restoreBtn.classList.toggle('hidden', !snap);
+    if (snapInfoEl) {
+      if (snap) {
+        const dt = snap.savedAt ? new Date(snap.savedAt).toLocaleString('pl-PL') : '—';
+        snapInfoEl.textContent = `Kopia bezpieczeństwa (${dt}): ${countWorkoutsInState(snap.state)} dni treningowych.`;
+      } else {
+        snapInfoEl.textContent = 'Brak zapisanej kopii bezpieczeństwa sprzed pobrania.';
+      }
     }
   }
 
   async function gdriveFindBackupFile() {
     if (!gdriveAccessToken) return null;
     const q = encodeURIComponent(`name='${GDRIVE_FILENAME}' and trashed=false`);
-    const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)&spaces=drive`, {
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime,size)&orderBy=modifiedTime%20desc&spaces=drive`, {
       headers: { Authorization: `Bearer ${gdriveAccessToken}` }
     });
     if (!res.ok) throw new Error('Błąd wyszukiwania pliku na Dysku Google');
     const data = await res.json();
-    if (Array.isArray(data.files) && data.files.length > 0) {
-      gdriveFileId = data.files[0].id;
-      saveGdriveConfig();
-      return data.files[0];
-    }
-    return null;
+    if (!Array.isArray(data.files) || data.files.length === 0) return null;
+
+    // Preferuj zapisany wcześniej fileId, jeśli nadal istnieje; w przeciwnym razie najnowszy plik
+    const preferred = gdriveFileId ? data.files.find(f => f.id === gdriveFileId) : null;
+    const chosen = preferred || data.files[0];
+    gdriveFileId = chosen.id;
+    gdriveLastRemoteModified = chosen.modifiedTime || '';
+    saveGdriveConfig();
+    return chosen;
   }
 
-  async function gdrivePullFromCloud(silent = false) {
+  async function gdriveFetchRemotePayload(fileId) {
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, {
+      headers: { Authorization: `Bearer ${gdriveAccessToken}` }
+    });
+    if (!res.ok) throw new Error('Nie udało się pobrać pliku z Dysku Google');
+    const rawJson = await res.json();
+    return sanitizeState(rawJson);
+  }
+
+  async function gdrivePullFromCloud(silent = false, options = {}) {
     if (!gdriveAccessToken) return;
-    updateGdriveUi('syncing', 'Dysk Google: pobieranie...');
+    const forceOverwrite = Boolean(options.force);
+    updateGdriveUi('syncing', 'Dysk Google: sprawdzanie...');
     try {
       const fileMeta = await gdriveFindBackupFile();
       if (!fileMeta) {
-        // Brak pliku na Dysku -> utwórz pierwszy zapis z lokalnych danych
         await gdrivePushToCloud(true);
         if (!silent) showToast('Utworzono plik kopii na Dysku Google');
         return;
       }
 
-      const res = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileMeta.id)}?alt=media`, {
-        headers: { Authorization: `Bearer ${gdriveAccessToken}` }
-      });
-      if (!res.ok) throw new Error('Nie udało się pobrać pliku z Dysku Google');
-      const remoteJson = await res.json();
-      appState = sanitizeState(remoteJson);
+      const remoteState = await gdriveFetchRemotePayload(fileMeta.id);
+      const localTs = getStateTimestampMs(appState);
+      const remoteTs = Math.max(
+        getStateTimestampMs(remoteState),
+        fileMeta.modifiedTime ? Date.parse(fileMeta.modifiedTime) : 0
+      );
+
+      // Ochrona przed ślepym nadpisaniem świeższych danych lokalnych
+      if (!forceOverwrite && localTs > remoteTs + 1000) {
+        updateGdriveUi('connected', 'Dysk Google: lokalne nowsze');
+        if (!silent) {
+          askConfirm(
+            'Lokalne dane są nowsze niż na Dysku',
+            `Twoje dane na tym urządzeniu (${countWorkoutsInState(appState)} dni) są nowsze niż na Dysku Google (${countWorkoutsInState(remoteState)} dni). Nadpisać Dysk Google swoimi danymi?`,
+            () => gdrivePushToCloud(false)
+          );
+        }
+        return;
+      }
+
+      // Zawsze zapisz lokalny snapshot przed pobraniem z Dysku
+      savePrePullSnapshot('przed pobraniem z Dysku Google');
+
+      appState = remoteState;
+      if (!appState.updatedAt || Date.parse(appState.updatedAt) === 0) {
+        appState.updatedAt = fileMeta.modifiedTime || new Date().toISOString();
+      }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
       workoutDraft = null;
       gdriveLastSyncStr = new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
       saveGdriveConfig();
       updateGdriveUi('connected');
       renderAll();
-      if (!silent) showToast('Pobrano najnowsze treningi z Dysku Google!');
+      if (!silent) showToast('Pobrano dane z Dysku (zapisano kopię lokalną przed pobraniem)');
     } catch (err) {
       console.error(err);
       updateGdriveUi('error', 'Dysk Google: błąd pobierania');
@@ -1720,10 +1835,29 @@
     if (!gdriveAccessToken || Date.now() >= gdriveTokenExpiry) return;
     updateGdriveUi('syncing', 'Dysk Google: zapisywanie...');
     try {
-      if (!gdriveFileId) {
-        await gdriveFindBackupFile();
+      const fileMeta = await gdriveFindBackupFile();
+
+      // Sprawdź, czy na Dysku nie pojawiła się nowsza wersja z innego urządzenia
+      if (fileMeta && gdriveLastRemoteModified) {
+        const remoteModMs = Date.parse(fileMeta.modifiedTime || '');
+        const lastKnownModMs = Date.parse(gdriveLastRemoteModified || '');
+        const localTs = getStateTimestampMs(appState);
+        if (!Number.isNaN(remoteModMs) && !Number.isNaN(lastKnownModMs) && remoteModMs > lastKnownModMs + 2000 && remoteModMs > localTs + 2000) {
+          updateGdriveUi('error', 'Dysk Google: konflikt wersji');
+          if (!silent) {
+            askConfirm(
+              'Konflikt wersji na Dysku Google',
+              'Na Dysku Google pojawiła się nowsza wersja pliku (np. z innego urządzenia). Chcesz najpierw pobrać wersję z Dysku (z kopią zapasową), czy mimo to wysłać lokalną?',
+              () => gdrivePullFromCloud(false, { force: true })
+            );
+          }
+          return;
+        }
       }
 
+      if (!appState.updatedAt) {
+        appState.updatedAt = new Date().toISOString();
+      }
       const content = JSON.stringify(appState, null, 2);
       const metadata = {
         name: GDRIVE_FILENAME,
@@ -1774,6 +1908,9 @@
       if (savedMeta && savedMeta.id) {
         gdriveFileId = savedMeta.id;
       }
+      if (savedMeta && savedMeta.modifiedTime) {
+        gdriveLastRemoteModified = savedMeta.modifiedTime;
+      }
       gdriveLastSyncStr = new Date().toLocaleTimeString('pl-PL', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
       saveGdriveConfig();
       updateGdriveUi('connected');
@@ -1782,6 +1919,37 @@
       console.error(err);
       updateGdriveUi('error', 'Dysk Google: błąd zapisu');
       if (!silent) showToast('Nie udało się zapisać na Dysku Google');
+    }
+  }
+
+  async function gdriveSmartSync(silent = false) {
+    if (!gdriveAccessToken || Date.now() >= gdriveTokenExpiry) return;
+    updateGdriveUi('syncing', 'Dysk Google: porównywanie...');
+    try {
+      const fileMeta = await gdriveFindBackupFile();
+      if (!fileMeta) {
+        await gdrivePushToCloud(silent);
+        return;
+      }
+      const remoteState = await gdriveFetchRemotePayload(fileMeta.id);
+      const localTs = getStateTimestampMs(appState);
+      const remoteTs = Math.max(
+        getStateTimestampMs(remoteState),
+        fileMeta.modifiedTime ? Date.parse(fileMeta.modifiedTime) : 0
+      );
+
+      if (localTs > remoteTs + 1000) {
+        await gdrivePushToCloud(silent);
+      } else if (remoteTs > localTs + 1000) {
+        await gdrivePullFromCloud(silent, { force: true });
+      } else {
+        // Równe daty -> upewnij się, że zapisujemy bieżący stan
+        await gdrivePushToCloud(silent);
+      }
+    } catch (err) {
+      console.error(err);
+      updateGdriveUi('error', 'Dysk Google: błąd sync');
+      if (!silent) showToast('Błąd synchronizacji z Dyskiem Google');
     }
   }
 
@@ -1822,7 +1990,7 @@
         gdriveTokenExpiry = Date.now() + ((Number(tokenResponse.expires_in) || 3500) * 1000);
         document.getElementById('gdriveModal').classList.add('hidden');
         updateGdriveUi('connected');
-        await gdrivePullFromCloud(false);
+        await gdriveSmartSync(false);
       }
     });
 
@@ -1830,11 +1998,13 @@
   }
 
   function saveState() {
+    appState.updatedAt = new Date().toISOString();
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(appState));
     } catch (e) {
       console.warn('Nie udało się zapisać w localStorage', e);
     }
+    updateGdriveUi();
     scheduleGdriveAutoSync();
   }
 
@@ -3611,7 +3781,17 @@
   });
 
   document.getElementById('btnGdriveSyncNow').addEventListener('click', () => {
-    gdrivePushToCloud(false);
+    gdriveSmartSync(false);
+  });
+
+  document.getElementById('btnRestorePrePull').addEventListener('click', () => {
+    const snap = loadPrePullSnapshot();
+    if (!snap) return;
+    askConfirm(
+      'Przywrócić kopię lokalną?',
+      `Czy przywrócić kopię sprzed pobrania z Dysku (${countWorkoutsInState(snap.state)} dni treningowych)? Bieżący stan zostanie nadpisany.`,
+      () => restorePrePullSnapshot()
+    );
   });
 
   document.getElementById('btnGdrivePushNow').addEventListener('click', () => {
@@ -3619,7 +3799,12 @@
   });
 
   document.getElementById('btnGdrivePullNow').addEventListener('click', () => {
-    gdrivePullFromCloud(false);
+    const snapCount = countWorkoutsInState(appState);
+    askConfirm(
+      'Pobrać z Dysku Google?',
+      `Zapiszę najpierw lokalną kopię bezpieczeństwa (${snapCount} dni treningowych), a potem pobiorę dane z Dysku. Kontynuować?`,
+      () => gdrivePullFromCloud(false, { force: true })
+    );
   });
 
   document.getElementById('btnGdriveDisconnect').addEventListener('click', () => {
